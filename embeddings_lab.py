@@ -10,13 +10,16 @@ import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity as sklearn_cosine
 
+import torch
 
 def build_tfidf(texts):
     """Build TF-IDF representations for a list of texts.
 
     Returns (tfidf_matrix, vectorizer).
     """
-    pass
+    vectorizer = TfidfVectorizer()
+    tfidf_matrix = vectorizer.fit_transform(texts)
+    return tfidf_matrix, vectorizer
 
 
 def compute_tfidf_similarity(tfidf_matrix):
@@ -24,7 +27,7 @@ def compute_tfidf_similarity(tfidf_matrix):
 
     Returns a numpy array of shape (n, n).
     """
-    pass
+    return sklearn_cosine(tfidf_matrix, tfidf_matrix)
 
 
 def load_glove(filepath):
@@ -32,7 +35,14 @@ def load_glove(filepath):
 
     Returns a dict mapping each word to a numpy array.
     """
-    pass
+    glove = {}
+    with open(filepath, "r", encoding="utf-8") as f:
+        for line in f:
+            parts = line.strip().split()
+            word = parts[0]
+            vector = np.array(parts[1:], dtype=np.float32)
+            glove[word] = vector
+    return glove
 
 
 def text_to_glove(text, embeddings):
@@ -41,7 +51,13 @@ def text_to_glove(text, embeddings):
     Skip out-of-vocabulary words. If every word is OOV, return a zero
     vector of shape (50,).
     """
-    pass
+    words = text.split()
+    vectors = [embeddings.get(word) for word in words]
+    vectors = [v for v in vectors if v is not None]
+    if not vectors:
+        return np.zeros((50,), dtype=np.float32)
+    return np.mean(vectors, axis=0)     
+
 
 
 def extract_bert_embedding(text, tokenizer, model):
@@ -49,7 +65,24 @@ def extract_bert_embedding(text, tokenizer, model):
 
     Returns a numpy array of shape (768,).
     """
-    pass
+    inputs = tokenizer(
+        text,
+        return_tensors="pt",
+        padding=True,
+        truncation=True,
+        max_length=512
+    )
+
+    with torch.no_grad():
+        outputs = model(**inputs)
+
+    last_hidden = outputs.last_hidden_state
+    attention_mask = inputs["attention_mask"].unsqueeze(-1).float()
+
+    mean_embedding = (last_hidden * attention_mask).sum(dim=1) / attention_mask.sum(dim=1).clamp(min=1e-9)
+
+    return mean_embedding.squeeze(0).numpy()
+
 
 
 def compare_similarities(texts, queries, tfidf_sim, glove_embeddings,
@@ -63,7 +96,47 @@ def compare_similarities(texts, queries, tfidf_sim, glove_embeddings,
                       "glove": [(text, score), ...],
                       "bert":  [(text, score), ...]}}
     """
-    pass
+    results = {}
+    for query in queries:       
+        # TF-IDF similarity
+        if tfidf_sim is not None:
+            query_idx = texts.index(query)
+            sim_scores = tfidf_sim[query_idx]
+            top_indices = np.argsort(sim_scores)[::-1]
+            top_tfidf = [(texts[i], sim_scores[i]) for i in top_indices
+                         if i != query_idx][:3]
+        else:
+            top_tfidf = []
+
+        # GloVe similarity
+        if glove_embeddings:
+            query_vec = text_to_glove(query, glove_embeddings)
+            all_vecs = np.array([text_to_glove(t, glove_embeddings) for t in texts])
+            sim_scores = sklearn_cosine([query_vec], all_vecs)[0]
+            top_indices = np.argsort(sim_scores)[::-1]
+            top_glove = [(texts[i], sim_scores[i]) for i in top_indices
+                         if texts[i] != query][:3]
+        else:
+            top_glove = []
+
+        # BERT similarity
+        if bert_model and bert_tokenizer:
+            query_vec = extract_bert_embedding(query, bert_tokenizer, bert_model)
+            all_vecs = np.array([extract_bert_embedding(t, bert_tokenizer, bert_model)
+                                 for t in texts])
+            sim_scores = sklearn_cosine([query_vec], all_vecs)[0]
+            top_indices = np.argsort(sim_scores)[::-1]
+            top_bert = [(texts[i], sim_scores[i]) for i in top_indices
+                        if texts[i] != query][:3]
+        else:
+            top_bert = []
+
+        results[query] = {
+            "tfidf": top_tfidf,
+            "glove": top_glove,
+            "bert": top_bert
+        }
+    return results
 
 
 if __name__ == "__main__":
